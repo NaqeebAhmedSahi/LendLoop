@@ -1,0 +1,105 @@
+{
+  "name": "LendLoop — Loan request notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-loan-events",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook",
+      "name": "Loan Event Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "lendloop-loan-events"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json.headers['x-lendloop-signature']}}",
+              "operation": "isNotEmpty"
+            }
+          ]
+        }
+      },
+      "id": "has-sig",
+      "name": "Has Signature Header",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [240, 0]
+    },
+    {
+      "parameters": {
+        "functionCode": "const crypto = require('crypto');\nconst secret = $env.N8N_WEBHOOK_SECRET || $credentials?.lendloopHmac?.secret;\nif (!secret) throw new Error('N8N_WEBHOOK_SECRET missing');\nconst ts = $json.headers['x-lendloop-timestamp'];\nconst sig = $json.headers['x-lendloop-signature'];\nconst body = typeof $json.body === 'string' ? $json.body : JSON.stringify($json.body);\nconst expected = crypto.createHmac('sha256', secret).update(`${ts}.${body}`).digest('hex');\nif (expected !== sig) throw new Error('Invalid HMAC signature');\nconst age = Math.abs(Date.now() - Number(ts));\nif (age > 5 * 60 * 1000) throw new Error('Stale timestamp');\nreturn [{ json: { ...JSON.parse(body), verified: true } }];"
+      },
+      "id": "verify",
+      "name": "Verify HMAC",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [480, -40]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Mock notification sink — swap for email/Slack/Discord credentials in n8n UI\nconst msg = `LendLoop ${$json.eventType}: ${$json.toolName || 'tool'} → ${$json.notifyEmail || 'n/a'} (status ${$json.status})`;\nconsole.log(msg);\nreturn [{ json: { notified: true, message: msg, loanId: $json.loanId } }];"
+      },
+      "id": "notify",
+      "name": "Log Mock Notification",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [720, -40]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true } }}"
+      },
+      "id": "respond",
+      "name": "Respond OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [960, -40]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: false, error: 'unauthorized' } }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "reject",
+      "name": "Reject",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [480, 120]
+    }
+  ],
+  "connections": {
+    "Loan Event Webhook": {
+      "main": [[{ "node": "Has Signature Header", "type": "main", "index": 0 }]]
+    },
+    "Has Signature Header": {
+      "main": [
+        [{ "node": "Verify HMAC", "type": "main", "index": 0 }],
+        [{ "node": "Reject", "type": "main", "index": 0 }]
+      ]
+    },
+    "Verify HMAC": {
+      "main": [[{ "node": "Log Mock Notification", "type": "main", "index": 0 }]]
+    },
+    "Log Mock Notification": {
+      "main": [[{ "node": "Respond OK", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "notes": "Store N8N_WEBHOOK_SECRET in n8n env/credentials — never in this JSON."
+  }
+}

@@ -1,0 +1,143 @@
+{
+  "name": "LendLoop — Overdue reminders (daily)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "hours", "hoursInterval": 24 }]
+        }
+      },
+      "id": "cron",
+      "name": "Daily Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "functionCode": "const crypto = require('crypto');\nconst secret = $env.N8N_WEBHOOK_SECRET;\nif (!secret) throw new Error('N8N_WEBHOOK_SECRET missing');\nconst ts = String(Date.now());\nconst sig = crypto.createHmac('sha256', secret).update(`${ts}.`).digest('hex');\nreturn [{ json: { timestamp: ts, signature: sig } }];"
+      },
+      "id": "sign-get",
+      "name": "Sign GET /overdue",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [240, 0]
+    },
+    {
+      "parameters": {
+        "url": "={{$env.CONVEX_SITE_URL}}/overdue",
+        "options": {
+          "timeout": 10000
+        },
+        "headerParameters": {
+          "parameters": [
+            { "name": "X-LendLoop-Timestamp", "value": "={{$json.timestamp}}" },
+            { "name": "X-LendLoop-Signature", "value": "={{$json.signature}}" }
+          ]
+        }
+      },
+      "id": "fetch",
+      "name": "Fetch Overdue Loans",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [480, 0]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "overdue",
+        "options": {}
+      },
+      "id": "split",
+      "name": "Split Overdue",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [720, 0]
+    },
+    {
+      "parameters": {
+        "functionCode": "const loan = $json;\nconst day = new Date().toISOString().slice(0, 10);\nconst idempotencyKey = `reminder:${loan.loanId}:${day}`;\nconst summary = `Reminder sent for ${loan.toolName} to ${loan.borrowerEmail}`;\nconsole.log(summary);\nreturn [{ json: { ...loan, idempotencyKey, summary } }];"
+      },
+      "id": "notify",
+      "name": "Mock Notify + Idempotency Key",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [960, 0]
+    },
+    {
+      "parameters": {
+        "functionCode": "const crypto = require('crypto');\nconst secret = $env.N8N_WEBHOOK_SECRET;\nconst bodyObj = { loanId: $json.loanId, idempotencyKey: $json.idempotencyKey, summary: $json.summary };\nconst body = JSON.stringify(bodyObj);\nconst ts = String(Date.now());\nconst sig = crypto.createHmac('sha256', secret).update(`${ts}.${body}`).digest('hex');\nreturn [{ json: { body, timestamp: ts, signature: sig } }];"
+      },
+      "id": "sign-post",
+      "name": "Sign POST /reminders",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1200, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.CONVEX_SITE_URL}}/reminders",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{JSON.parse($json.body)}}",
+        "headerParameters": {
+          "parameters": [
+            { "name": "X-LendLoop-Timestamp", "value": "={{$json.timestamp}}" },
+            { "name": "X-LendLoop-Signature", "value": "={{$json.signature}}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "writeback",
+      "name": "Write Back Reminder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1440, 0],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {},
+      "id": "error",
+      "name": "Error Workflow Hook",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1680, 120],
+      "notes": "Attach n8n Error Trigger workflow in production so failed runs are never silent."
+    }
+  ],
+  "connections": {
+    "Daily Schedule": {
+      "main": [[{ "node": "Sign GET /overdue", "type": "main", "index": 0 }]]
+    },
+    "Sign GET /overdue": {
+      "main": [[{ "node": "Fetch Overdue Loans", "type": "main", "index": 0 }]]
+    },
+    "Fetch Overdue Loans": {
+      "main": [[{ "node": "Split Overdue", "type": "main", "index": 0 }]]
+    },
+    "Split Overdue": {
+      "main": [[{ "node": "Mock Notify + Idempotency Key", "type": "main", "index": 0 }]]
+    },
+    "Mock Notify + Idempotency Key": {
+      "main": [[{ "node": "Sign POST /reminders", "type": "main", "index": 0 }]]
+    },
+    "Sign POST /reminders": {
+      "main": [[{ "node": "Write Back Reminder", "type": "main", "index": 0 }]]
+    },
+    "Write Back Reminder": {
+      "main": [
+        [],
+        [{ "node": "Error Workflow Hook", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "notes": "Set CONVEX_SITE_URL (https://<deployment>.convex.site) and N8N_WEBHOOK_SECRET in n8n env."
+  }
+}
